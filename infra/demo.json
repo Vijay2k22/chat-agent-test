@@ -665,7 +665,7 @@
         },
         "IsLogging": true,
         "IsMultiRegionTrail": true,
-        "IncludeGlobalServiceEvents": false,
+        "IncludeGlobalServiceEvents": true,
         "EnableLogFileValidation": true,
         "S3BucketName": {
           "Ref": "AuditArchive"
