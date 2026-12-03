@@ -26,7 +26,7 @@ def empty_bucket(bucket, account):
         if not objects:
             break
         result = aws('s3api', 'delete-objects', *options,
-                     '--delete', json.dumps({'Objects': objects, 'Quiet': True}))
+                     '--delete', json.dumps({'Objects': objects, 'Quiet': True})) or {}
         if result.get('Errors'):
             raise RuntimeError(f'Could not empty {bucket}: {result["Errors"][0]}')
     print(f'Emptied stack bucket: {bucket}', flush=True)
