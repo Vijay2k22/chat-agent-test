@@ -1,0 +1,37 @@
+name: 03 - Delete AWS demo
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type ai-agent-support-demo to permanently delete the demo stack and its logs"
+        required: true
+        type: string
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: aws-ai-demo
+  cancel-in-progress: false
+env:
+  AWS_REGION: us-east-1
+  STACK: ai-agent-support-demo
+jobs:
+  destroy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Verify deletion confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [[ "$CONFIRM" != "$STACK" ]]; then
+            echo "Confirmation must exactly match $STACK." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Empty stack buckets and delete the stack
+        run: python3 scripts/destroy.py
