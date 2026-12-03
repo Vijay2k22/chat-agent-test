@@ -49,8 +49,8 @@ def main():
     try:
         args = [values['Web1Id'], values['Web2Id'], values['TargetGroupArn'],
                 values['ServiceDocument'], parameter,
-                os.environ.get('AUDIT_LOG_REGION') or 'us-east-1',
-                os.environ.get('AUDIT_LOG_GROUP', '')]
+                os.environ.get('AUDIT_LOG_REGION') or values.get('AuditLogRegion', 'us-east-1'),
+                os.environ.get('AUDIT_LOG_GROUP') or values.get('AuditLogGroup', '')]
         commands = [
             'set -eu',
             'command -v aws >/dev/null || dnf install -y awscli-2',
