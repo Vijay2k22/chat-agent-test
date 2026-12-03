@@ -9,6 +9,11 @@
     "AmiId": {
       "Type": "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>",
       "Default": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+    },
+    "AuditBucketName": {
+      "Type": "String",
+      "Default": "demo-bucket-oct-10",
+      "AllowedPattern": "[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"
     }
   },
   "Resources": {
@@ -530,6 +535,194 @@
           ]
         }
       }
+    },
+    "AuditArchive": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "ExpireDemoAuditArchive",
+              "Status": "Enabled",
+              "ExpirationInDays": 14
+            }
+          ]
+        }
+      }
+    },
+    "AuditArchivePolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "AuditArchive"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "s3:GetBucketAcl",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "AuditArchive",
+                  "Arn"
+                ]
+              },
+              "Principal": {
+                "Service": "cloudtrail.amazonaws.com"
+              },
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}-s3-audit"
+                  }
+                }
+              }
+            },
+            {
+              "Effect": "Allow",
+              "Action": "s3:PutObject",
+              "Resource": {
+                "Fn::Sub": "${AuditArchive.Arn}/AWSLogs/${AWS::AccountId}/*"
+              },
+              "Principal": {
+                "Service": "cloudtrail.amazonaws.com"
+              },
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}-s3-audit"
+                  },
+                  "s3:x-amz-acl": "bucket-owner-full-control"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AuditLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/cloudtrail/${AWS::StackName}-s3-audit"
+        },
+        "RetentionInDays": 14
+      }
+    },
+    "AuditDeliveryRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "cloudtrail.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "CloudTrailCloudWatchDelivery",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${AuditLogGroup}:log-stream:${AWS::AccountId}_CloudTrail_*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "AuditTrail": {
+      "Type": "AWS::CloudTrail::Trail",
+      "Properties": {
+        "TrailName": {
+          "Fn::Sub": "${AWS::StackName}-s3-audit"
+        },
+        "IsLogging": true,
+        "IsMultiRegionTrail": true,
+        "IncludeGlobalServiceEvents": false,
+        "EnableLogFileValidation": true,
+        "S3BucketName": {
+          "Ref": "AuditArchive"
+        },
+        "CloudWatchLogsLogGroupArn": {
+          "Fn::GetAtt": [
+            "AuditLogGroup",
+            "Arn"
+          ]
+        },
+        "CloudWatchLogsRoleArn": {
+          "Fn::GetAtt": [
+            "AuditDeliveryRole",
+            "Arn"
+          ]
+        },
+        "AdvancedEventSelectors": [
+          {
+            "Name": "Demo bucket object deletions",
+            "FieldSelectors": [
+              {
+                "Field": "eventCategory",
+                "Equals": [
+                  "Data"
+                ]
+              },
+              {
+                "Field": "resources.type",
+                "Equals": [
+                  "AWS::S3::Object"
+                ]
+              },
+              {
+                "Field": "resources.ARN",
+                "StartsWith": [
+                  {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${AuditBucketName}/"
+                  }
+                ]
+              },
+              {
+                "Field": "eventName",
+                "Equals": [
+                  "DeleteObject",
+                  "DeleteObjects"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "DependsOn": "AuditArchivePolicy"
     }
   },
   "Outputs": {
@@ -577,6 +770,34 @@
     "ArtifactBucket": {
       "Value": {
         "Ref": "ArtifactBucket"
+      }
+    },
+    "AuditLogGroup": {
+      "Value": {
+        "Ref": "AuditLogGroup"
+      }
+    },
+    "AuditLogRegion": {
+      "Value": {
+        "Ref": "AWS::Region"
+      }
+    },
+    "AuditArchiveBucket": {
+      "Value": {
+        "Ref": "AuditArchive"
+      }
+    },
+    "AuditedBucket": {
+      "Value": {
+        "Ref": "AuditBucketName"
+      }
+    },
+    "AuditTrailArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "AuditTrail",
+          "Arn"
+        ]
       }
     }
   }
