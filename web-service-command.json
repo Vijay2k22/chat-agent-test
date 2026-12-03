@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "2.2",
+  "description": "Check, start or stop an approved Linux web service.",
+  "parameters": {
+    "Action": {
+      "type": "String",
+      "allowedValues": ["status", "start", "stop"]
+    },
+    "Service": {
+      "type": "String",
+      "allowedValues": ["httpd", "apache2", "nginx"]
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "webService",
+      "inputs": {
+        "timeoutSeconds": "25",
+        "runCommand": [
+          "set -eu",
+          "test \"$(systemctl show -p LoadState --value '{{ Service }}.service')\" = loaded",
+          "case '{{ Action }}' in start|stop) systemctl '{{ Action }}' '{{ Service }}.service' ;; esac",
+          "systemctl show -p ActiveState --value '{{ Service }}.service'"
+        ]
+      }
+    }
+  ]
+}
