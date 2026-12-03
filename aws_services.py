@@ -121,13 +121,24 @@ def buckets():
     return [{'Bucket': item['Name']} for item in pages(client('s3'), 'list_buckets', 'Buckets')]
 
 
+def format_object_size(size_bytes):
+    if size_bytes < 1024:
+        return f'{size_bytes} B'
+    size = size_bytes
+    for unit in ('KiB', 'MiB', 'GiB', 'TiB', 'PiB'):
+        size /= 1024
+        if size < 1024 or unit == 'PiB':
+            return f'{size:,.2f} {unit}'
+
+
 def objects(bucket, prefix):
     s3 = client('s3')
     region = s3.head_bucket(Bucket=bucket)['ResponseMetadata']['HTTPHeaders']['x-amz-bucket-region']
     inventory = pages(client('s3', region), 'list_objects_v2', 'Contents',
                       Bucket=bucket, Prefix=prefix,
                       PaginationConfig={'MaxItems': 101, 'PageSize': 101})
-    rows = [{'Key': item['Key'], 'Bytes': item['Size']} for item in inventory]
+    rows = [{'Key': item['Key'], 'Size': format_object_size(item['Size']),
+             'Bytes': item['Size']} for item in inventory]
     return rows[:100], len(rows) > 100
 
 
