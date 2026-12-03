@@ -26,6 +26,7 @@ password=$(aws ssm get-parameter --region us-east-1 --name "$5" \
 {
   printf 'APP_USERNAME=6fadmin\nAPP_PASSWORD=%s\n' "$password"
   printf 'WEB1_ID=%s\nWEB2_ID=%s\nTARGET_GROUP_ARN=%s\nWEB_SERVICE_DOCUMENT=%s\n' "$1" "$2" "$3" "$4"
+  printf 'AUDIT_LOG_REGION=%s\nAUDIT_LOG_GROUP=%s\n' "$6" "$7"
   printf '%s\n' WEB1_SERVICE=httpd WEB2_SERVICE=httpd LLM_PROVIDER=ollama \
     OLLAMA_BASE_URL=http://ollama:11434 OLLAMA_MODEL=qwen2.5:1.5b
 } > /opt/ai-agent-support/.env
