@@ -108,7 +108,8 @@ def propose(action, row, resource="service"):
         'service': row['Service'], 'expires': time.monotonic() + 300,
     }
     subject = 'EC2 instance' if resource == 'instance' else row['Service']
-    reply(f"Approve {action} for {subject} on {row['Host']} ({row['Instance']})?")
+    name = row.get('Name') or row['Host']
+    reply(f"Approve {action} for {subject} on {name} ({row['Instance']})?")
 
 
 def execute_pending():
@@ -149,8 +150,11 @@ def deletion_window(question):
 
 
 def show_user_roles(name):
-    reply(f'Roles whose trust policy explicitly names {name}. This view does not evaluate effective access or account-level trust.',
-          aws.iam_user_roles(name))
+    rows = aws.iam_user_roles(name)
+    if rows:
+        reply(f'Roles whose trust policy explicitly names {name}. This view does not evaluate effective access or account-level trust.', rows)
+    else:
+        reply(f'No role trust policy explicitly names {name}. The user may still assume roles through policies and indirect trust.')
 
 
 def direct_status_request(question):
@@ -161,9 +165,74 @@ def direct_status_request(question):
     if not match:
         match = re.fullmatch(r'(?:check\s+)?status\s+(?:(?:of|for)\s+)?'
                              r'(web[12]|i-(?:[0-9a-f]{8}|[0-9a-f]{17}))', text)
-    if match or re.fullmatch(r'(?:list\s+)?ec2(?:\s+instances?)?(?:\s+status)?', text):
+    if match or re.fullmatch(r'(?:list\s+)?ec2(?:\s+instances?)?(?:\s+(?:list|status))?', text):
         return {'intent': 'status', 'target': match[1] if match else '', 'bucket': '', 'key': ''}
     return None
+
+
+def direct_inventory_request(question, active_bucket):
+    text = question.strip().casefold().rstrip('?.!').strip()
+    request = {'target': '', 'bucket': '', 'key': ''}
+    if re.fullmatch(r'(?:list\s+s3(?:\s+buckets)?|s3\s+buckets(?:\s+list)?)', text):
+        return dict(request, intent='buckets')
+    if re.fullmatch(r'(?:list\s+iam\s+users|iam\s+users(?:\s+list)?)', text):
+        return dict(request, intent='users')
+    bucket = r'([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])'
+    match = re.fullmatch(r'list\s+(?:the\s+)?objects\s+in\s+' + bucket, text)
+    if not match:
+        match = re.fullmatch(bucket + r'\s+list\s+(?:the\s+)?objects', text)
+    if match:
+        return dict(request, intent='objects', bucket=match[1])
+    if active_bucket and re.fullmatch(r'(?:list|show)?\s*(?:the\s+)?(?:available\s+)?objects', text):
+        return dict(request, intent='objects', bucket=active_bucket)
+    if re.fullmatch(r'last\s+deleted\s+(?:files|objects)\s+by\s+who|'
+                    r'(?:show\s+)?recently\s+deleted\s+(?:objects|files)', text):
+        return dict(request, intent='deletions', bucket=active_bucket or '')
+    return None
+
+
+def direct_control_request(question):
+    text = question.strip().casefold().rstrip('?.!').strip()
+    actions = set(re.findall(r'\b(?:start|stop)\b', text))
+    if not actions:
+        return None
+    if len(actions) != 1:
+        raise ValueError('Request one action at a time.')
+    action = actions.pop()
+    if re.search(r'\b(?:do not|don.t|never|without|how|when|could explain)\b', text):
+        raise ValueError('Enter a direct action request.')
+    hosts = aws.web_hosts()
+    details = aws.web_instance_details()
+    references = {}
+    for alias, (instance_id, _) in hosts.items():
+        name = aws.instance_name(details.get(instance_id, {}))
+        for ref in (alias, instance_id, name.casefold()):
+            if ref and re.search(r'(?<![\w-])' + re.escape(ref) + r'(?![\w-])', text):
+                references[ref] = alias
+    targets = set(references.values())
+    if len(targets) > 1:
+        raise ValueError('Select one EC2 instance for this action.')
+    remaining = text
+    for ref in sorted(references, key=len, reverse=True):
+        remaining = re.sub(r'(?<![\w-])' + re.escape(ref) + r'(?![\w-])', ' ', remaining)
+    explicit_services = set(re.findall(r'\b(?:httpd|apache2?|nginx)\b', remaining))
+    service = bool(explicit_services or re.search(r'\b(?:web service|service)\b', remaining))
+    if service and re.search(r'\b(?:ec2|instance)\b', remaining):
+        raise ValueError('Specify either the EC2 instance or its web service for this action.')
+    remaining = re.sub(r'\b(?:please|can|you|the|on|for|selected|ec2|instance|web|service|'
+                       r'httpd|apache2?|nginx|start|stop)\b', ' ', remaining)
+    if remaining.strip():
+        return None
+    target = next(iter(targets), None) or st.session_state.get('active_host', '')
+    if not target:
+        raise ValueError('Select a web instance, or include its name or instance ID.')
+    if service and explicit_services:
+        configured = hosts[target][1]
+        if not all(label == configured or (label == 'apache' and configured in {'httpd', 'apache2'})
+                   for label in explicit_services):
+            raise ValueError(f'{target} is configured to run {configured}.')
+    return {'intent': f'{action}_{"service" if service else "instance"}',
+            'target': target, 'bucket': '', 'key': ''}
 
 
 def handle(question):
@@ -178,25 +247,28 @@ def handle(question):
     routing_question = LOOKBACK.sub('', question) if DELETE_WORD.search(question) else question
     if contextual_bucket:
         routing_question = BUCKET_REFERENCE.sub(contextual_bucket, routing_question)
-    request = direct_status_request(question) or route(routing_question)
+    if question.strip().casefold().rstrip('!.') in {'hi', 'hello', 'hey'}:
+        reply('Hi! How can I help?')
+        return
+    direct = (direct_status_request(question) or direct_inventory_request(question, previous_bucket)
+              or direct_control_request(question))
+    request = direct or route(routing_question)
     intent = request['intent']
     target, bucket, key = (request[field] for field in ('target', 'bucket', 'key'))
+    if not direct and intent in {'start_service', 'stop_service', 'start_instance', 'stop_instance'}:
+        reply('Specify one instance and the action. Name the web service if you want to change the service.')
+        return
     if intent in {'status', 'start_service', 'stop_service', 'start_instance', 'stop_instance'}:
         hosts = aws.web_hosts()
         aliases = {instance_id: alias for alias, (instance_id, _) in hosts.items()}
         target = aliases.get(target, target)
         if target and (target not in hosts or
-                       not any(value in question.casefold() for value in (target, hosts[target][0]))):
+                       (not direct and not any(value in question.casefold() for value in (target, hosts[target][0])))):
             reply('Specify web1, web2, or its configured instance ID.')
             return
         if intent == 'status':
             rows = aws.ec2_status(target)
             reply('N. Virginia web instances', rows)
-            down = [row for row in rows if row['Service state'] in {'inactive', 'failed'}]
-            if len(down) == 1:
-                propose('start', down[0])
-            elif down:
-                reply('Both services need attention. Ask to start web1 or web2.')
             return
         if not target:
             reply('Specify one target for the service change, web1 or web2.')
@@ -218,7 +290,8 @@ def handle(question):
     elif intent in {'objects', 'deletions'}:
         if not bucket and contextual_bucket:
             bucket = contextual_bucket
-        if not bucket or bucket not in routing_question or (key and key not in routing_question):
+        if (not bucket or (not direct and bucket not in routing_question)
+                or (key and key not in routing_question)):
             reply('Include the exact bucket name and, if needed, the object key or prefix.')
             return
         if intent == 'objects':
@@ -241,8 +314,7 @@ def handle(question):
     elif intent == 'users':
         reply('IAM users, groups and policies', aws.iam_users())
     else:
-        reply('Try “Check us-east-1 web service status”, “Stop httpd on web2”, '
-              '“List S3 buckets”, “Who deleted reports.csv from my-bucket?” or “List IAM users”.')
+        reply('What would you like me to check or change?')
 
 
 st.set_page_config(page_title=TITLE, layout='wide')
@@ -270,8 +342,13 @@ if not st.session_state.get('authenticated'):
 
 with st.sidebar:
     st.header('Supporting Services')
-    for label in ('EC2 - Instances', 'S3 - Buckets', 'IAM - Users List'):
+    for label in ('EC2', 'Apache / Nginx', 'S3', 'S3 - Delete Status', 'IAM User Status'):
         st.text(label)
+
+def select_resource(widget_key, state_key):
+    st.session_state[state_key] = st.session_state[widget_key]
+    st.session_state.pop('pending', None)
+
 
 st.session_state.setdefault('messages', [])
 for index, (role, text, rows) in enumerate(st.session_state.messages):
@@ -279,6 +356,16 @@ for index, (role, text, rows) in enumerate(st.session_state.messages):
         st.text(text)
         if rows:
             st.dataframe(rows, hide_index=True, width='stretch')
+            if text == 'N. Virginia web instances':
+                labels = {row['Host']: f"{row.get('Name') or row['Host']} ({row['Instance']})"
+                          for row in rows}
+                st.selectbox('Select EC2 instance', list(labels), index=None,
+                             format_func=labels.get, key=f'host-{index}',
+                             on_change=select_resource, args=(f'host-{index}', 'active_host'))
+            if text == 'S3 buckets':
+                st.selectbox('Select S3 bucket', [row['Bucket'] for row in rows], index=None,
+                             key=f'bucket-{index}', on_change=select_resource,
+                             args=(f'bucket-{index}', 'active_bucket'))
             object_names = [row.get('Key') or row.get('Object key') for row in rows]
             object_names = [name for name in object_names if name]
             if text == 'IAM users, groups and policies':
