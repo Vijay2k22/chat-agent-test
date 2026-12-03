@@ -21,11 +21,13 @@ jobs:
           aws-region: us-east-1
       - name: Create stack and wait for both web targets
         env:
+          AUDIT_BUCKET_NAME: ${{ vars.AUDIT_BUCKET_NAME }}
           DEMO_CIDR: ${{ vars.DEMO_CIDR }}
         run: |
           : "${DEMO_CIDR:?Run scripts/bootstrap.py to set DEMO_CIDR}"
           aws cloudformation deploy --stack-name "$STACK" --template-file infra/demo.json \
-            --parameter-overrides "DemoCidr=$DEMO_CIDR" --capabilities CAPABILITY_IAM \
+            --parameter-overrides "DemoCidr=$DEMO_CIDR" "AuditBucketName=${AUDIT_BUCKET_NAME:-demo-bucket-oct-10}" \
+            --capabilities CAPABILITY_IAM \
             --no-fail-on-empty-changeset
           target_group=$(aws cloudformation describe-stacks --stack-name "$STACK" \
             --query "Stacks[0].Outputs[?OutputKey=='TargetGroupArn'].OutputValue | [0]" --output text)
