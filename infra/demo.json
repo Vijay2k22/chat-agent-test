@@ -9,11 +9,6 @@
     "AmiId": {
       "Type": "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>",
       "Default": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
-    },
-    "AuditBucketName": {
-      "Type": "String",
-      "Default": "demo-bucket-oct-10",
-      "AllowedPattern": "[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"
     }
   },
   "Resources": {
@@ -689,7 +684,7 @@
         },
         "AdvancedEventSelectors": [
           {
-            "Name": "Demo bucket object deletions",
+            "Name": "S3 object deletions across account buckets",
             "FieldSelectors": [
               {
                 "Field": "eventCategory",
@@ -701,14 +696,6 @@
                 "Field": "resources.type",
                 "Equals": [
                   "AWS::S3::Object"
-                ]
-              },
-              {
-                "Field": "resources.ARN",
-                "StartsWith": [
-                  {
-                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${AuditBucketName}/"
-                  }
                 ]
               },
               {
@@ -785,11 +772,6 @@
     "AuditArchiveBucket": {
       "Value": {
         "Ref": "AuditArchive"
-      }
-    },
-    "AuditedBucket": {
-      "Value": {
-        "Ref": "AuditBucketName"
       }
     },
     "AuditTrailArn": {
