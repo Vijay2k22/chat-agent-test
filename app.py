@@ -191,7 +191,7 @@ def direct_inventory_request(question, active_bucket):
     return None
 
 
-def direct_control_request(question):
+def direct_control_request(question, selected_mode):
     text = question.strip().casefold().rstrip('?.!').strip()
     actions = set(re.findall(r'\b(?:start|stop)\b', text))
     if not actions:
@@ -217,11 +217,13 @@ def direct_control_request(question):
         remaining = re.sub(r'(?<![\w-])' + re.escape(ref) + r'(?![\w-])', ' ', remaining)
     explicit_services = set(re.findall(r'\b(?:httpd|apache2?|nginx)\b', remaining))
     service = bool(explicit_services or re.search(r'\b(?:web service|service)\b', remaining))
+    if selected_mode == 'Apache / Nginx' and not re.search(r'\b(?:ec2|instance)\b', remaining):
+        service = True
     if service and re.search(r'\b(?:ec2|instance)\b', remaining):
         raise ValueError('Specify either the EC2 instance or its web service for this action.')
     remaining = re.sub(r'\b(?:please|can|you|the|on|for|selected|ec2|instance|web|service|'
                        r'httpd|apache2?|nginx|start|stop)\b', ' ', remaining)
-    if remaining.strip():
+    if remaining.strip(" ()\t"):
         return None
     target = next(iter(targets), None) or st.session_state.get('active_host', '')
     if not target:
@@ -235,24 +237,74 @@ def direct_control_request(question):
             'target': target, 'bucket': '', 'key': ''}
 
 
-def handle(question):
+SERVICE_INTENTS = {
+    'EC2': {'status', 'start_instance', 'stop_instance'},
+    'Apache / Nginx': {'status', 'start_service', 'stop_service'},
+    'S3': {'buckets', 'objects'},
+    'S3 - Delete Status': {'buckets', 'deletions'},
+    'IAM User Status': {'users', 'user_roles'},
+}
+SERVICE_HELP = {
+    'EC2': 'Ask for instance status, start, or stop.',
+    'Apache / Nginx': 'Ask for web service status, start, or stop.',
+    'S3': 'Ask to list buckets or objects.',
+    'S3 - Delete Status': 'Select a bucket and ask for recent deletions.',
+    'IAM User Status': 'Ask to list IAM users or check a user’s role trust.',
+}
+
+
+def scoped_request(question, mode, bucket):
+    text = question.strip().casefold().rstrip('?.!').strip()
+    default = {'target': '', 'bucket': '', 'key': ''}
+    if mode in {'EC2', 'Apache / Nginx'}:
+        if mode == 'EC2':
+            question = re.sub(r'\b(?:shut\s*down|shutdown)\b', 'stop', question, flags=re.I)
+        if re.search(r'\b(?:start|stop)\b', question, re.I):
+            control = direct_control_request(question, selected_mode=mode)
+            if control and control['intent'] not in SERVICE_INTENTS[mode]:
+                raise ValueError('Choose the service that matches the requested action.')
+            if not control:
+                raise ValueError('Use start or stop and select one instance or provide its name or ID.')
+            return control
+        if text in {'check', 'status', 'list', 'service status'}:
+            return dict(default, intent='status', target=st.session_state.get('active_host', ''))
+        return direct_status_request(question)
+    if mode in {'S3', 'S3 - Delete Status'}:
+        if re.fullmatch(r'(?:s3|check s3(?: bucket)?|list (?:s3 )?buckets|list s3)', text):
+            return dict(default, intent='buckets')
+        if mode == 'S3 - Delete Status' and re.fullmatch(
+            r'(?:(?:show|check)\s+)?(?:s3\s+)?(?:recent(?:ly)?\s+)?'
+            r'(?:delet(?:e|ion)\s+(?:status|history)|deleted\s+(?:objects|files)|deletions)'
+            r'(?:\s+in\s+the\s+(?:last|past)\s+\d+\s*(?:minutes?|hours?|days?))?', text
+        ):
+            return dict(default, intent='deletions', bucket=bucket or '')
+    request = direct_inventory_request(question, bucket)
+    if request and request['intent'] in SERVICE_INTENTS[mode]:
+        return request
+    return None
+
+
+def handle(question, mode):
     if question.strip().casefold() == 'approved':
         execute_pending()
         return
     st.session_state.pop('pending', None)
     previous_bucket = st.session_state.get('active_bucket')
-    contextual_bucket = None
-    if previous_bucket and BUCKET_REFERENCE.search(question):
-        contextual_bucket = previous_bucket
+    contextual_bucket = previous_bucket if BUCKET_REFERENCE.search(question) else None
     routing_question = LOOKBACK.sub('', question) if DELETE_WORD.search(question) else question
     if contextual_bucket:
         routing_question = BUCKET_REFERENCE.sub(contextual_bucket, routing_question)
     if question.strip().casefold().rstrip('!.') in {'hi', 'hello', 'hey'}:
         reply('Hi! How can I help?')
         return
-    direct = (direct_status_request(question) or direct_inventory_request(question, previous_bucket)
-              or direct_control_request(question))
-    request = direct or route(routing_question)
+    direct = scoped_request(question, mode, previous_bucket)
+    if direct:
+        request = direct
+    else:
+        request = route(f'Selected service: {mode}. Operator request: {routing_question}')
+    if request['intent'] not in SERVICE_INTENTS[mode]:
+        reply(SERVICE_HELP[mode])
+        return
     intent = request['intent']
     target, bucket, key = (request[field] for field in ('target', 'bucket', 'key'))
     if not direct and intent in {'start_service', 'stop_service', 'start_instance', 'stop_instance'}:
@@ -288,8 +340,9 @@ def handle(question):
     elif intent == 'buckets':
         reply('S3 buckets', aws.buckets())
     elif intent in {'objects', 'deletions'}:
-        if not bucket and contextual_bucket:
-            bucket = contextual_bucket
+        if not bucket and (contextual_bucket or previous_bucket):
+            bucket = contextual_bucket or previous_bucket
+            routing_question = f'{routing_question} {bucket}'
         if (not bucket or (not direct and bucket not in routing_question)
                 or (key and key not in routing_question)):
             reply('Include the exact bucket name and, if needed, the object key or prefix.')
@@ -340,10 +393,13 @@ if not st.session_state.get('authenticated'):
             st.error('Invalid username or password.')
     st.stop()
 
+def clear_pending():
+    st.session_state.pop('pending', None)
+
+
 with st.sidebar:
-    st.header('Supporting Services')
-    for label in ('EC2', 'Apache / Nginx', 'S3', 'S3 - Delete Status', 'IAM User Status'):
-        st.text(label)
+    mode = st.radio('Supporting Services', tuple(SERVICE_INTENTS), on_change=clear_pending)
+
 
 def select_resource(widget_key, state_key):
     st.session_state[state_key] = st.session_state[widget_key]
@@ -366,8 +422,6 @@ for index, (role, text, rows) in enumerate(st.session_state.messages):
                 st.selectbox('Select S3 bucket', [row['Bucket'] for row in rows], index=None,
                              key=f'bucket-{index}', on_change=select_resource,
                              args=(f'bucket-{index}', 'active_bucket'))
-            object_names = [row.get('Key') or row.get('Object key') for row in rows]
-            object_names = [name for name in object_names if name]
             if text == 'IAM users, groups and policies':
                 username_choice = st.selectbox('IAM user', [row['User'] for row in rows],
                                                index=None, key=f'iam-user-{index}')
@@ -377,9 +431,6 @@ for index, (role, text, rows) in enumerate(st.session_state.messages):
                     except AWS_ERRORS as error:
                         reply(f'Could not load role trust. {error}')
                     st.rerun()
-            if object_names:
-                with st.expander('Copy object names'):
-                    st.code('\n'.join(object_names), language=None)
         elif rows == []:
             st.caption('No matching results.')
 
@@ -398,7 +449,7 @@ if question := st.chat_input('Ask about your AWS services', max_chars=1500):
     st.session_state.messages.append(('user', question, None))
     with st.spinner('Checking your request…'):
         try:
-            handle(question)
+            handle(question, mode)
         except AWS_ERRORS as error:
             reply(f'Could not complete the request. {error}')
     st.rerun()
