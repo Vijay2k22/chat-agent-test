@@ -153,6 +153,19 @@ def show_user_roles(name):
           aws.iam_user_roles(name))
 
 
+def direct_status_request(question):
+    text = question.strip().casefold().rstrip('?.!').strip()
+    match = re.fullmatch(r'(?:check\s+)?(?:(?:ec2|apache|httpd|nginx|web service)\s+)?'
+                         r'(web[12]|i-(?:[0-9a-f]{8}|[0-9a-f]{17}))'
+                         r'(?:\s+(?:(?:ec2|apache|httpd|nginx|web service)\s+)?status)?', text)
+    if not match:
+        match = re.fullmatch(r'(?:check\s+)?status\s+(?:(?:of|for)\s+)?'
+                             r'(web[12]|i-(?:[0-9a-f]{8}|[0-9a-f]{17}))', text)
+    if match or re.fullmatch(r'(?:list\s+)?ec2(?:\s+instances?)?(?:\s+status)?', text):
+        return {'intent': 'status', 'target': match[1] if match else '', 'bucket': '', 'key': ''}
+    return None
+
+
 def handle(question):
     if question.strip().casefold() == 'approved':
         execute_pending()
@@ -165,7 +178,7 @@ def handle(question):
     routing_question = LOOKBACK.sub('', question) if DELETE_WORD.search(question) else question
     if contextual_bucket:
         routing_question = BUCKET_REFERENCE.sub(contextual_bucket, routing_question)
-    request = route(routing_question)
+    request = direct_status_request(question) or route(routing_question)
     intent = request['intent']
     target, bucket, key = (request[field] for field in ('target', 'bucket', 'key'))
     if intent in {'status', 'start_service', 'stop_service', 'start_instance', 'stop_instance'}:
@@ -228,7 +241,7 @@ def handle(question):
     elif intent == 'users':
         reply('IAM users, groups and policies', aws.iam_users())
     else:
-        reply('Try “Check us-east-1 web service status”, “Stop nginx on web2”, '
+        reply('Try “Check us-east-1 web service status”, “Stop httpd on web2”, '
               '“List S3 buckets”, “Who deleted reports.csv from my-bucket?” or “List IAM users”.')
 
 
