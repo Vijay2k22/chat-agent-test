@@ -22,5 +22,7 @@ jobs:
           aws-region: us-east-1
       - name: Deploy through Systems Manager
         env:
+          AUDIT_LOG_REGION: ${{ vars.AUDIT_LOG_REGION }}
+          AUDIT_LOG_GROUP: ${{ vars.AUDIT_LOG_GROUP }}
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: python3 scripts/deploy.py
