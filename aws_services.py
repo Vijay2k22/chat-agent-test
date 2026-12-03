@@ -78,20 +78,31 @@ def change_instance_state(instance_id, action):
     return result[0]['CurrentState']['Name']
 
 
-def ec2_status(target='', inspect_service=True):
+def web_instance_details(target=''):
     hosts = web_hosts()
     selected = {target: hosts[target]} if target else hosts
     reservations = client('ec2').describe_instances(
         InstanceIds=[instance_id for instance_id, _ in selected.values()]
     )['Reservations']
-    states = {item['InstanceId']: item['State']['Name']
-              for reservation in reservations for item in reservation['Instances']}
+    return {item['InstanceId']: item for reservation in reservations
+            for item in reservation['Instances']}
+
+
+def instance_name(item):
+    return next((tag['Value'] for tag in item.get('Tags', []) if tag['Key'] == 'Name'), '')
+
+
+def ec2_status(target='', inspect_service=True):
+    hosts = web_hosts()
+    selected = {target: hosts[target]} if target else hosts
+    instances = web_instance_details(target)
     health = client('elbv2').describe_target_health(
         TargetGroupArn=os.environ['TARGET_GROUP_ARN']
     )['TargetHealthDescriptions']
     rows = []
     for alias, (instance_id, service) in selected.items():
-        state = states.get(instance_id, 'unknown')
+        item = instances.get(instance_id, {})
+        state = item.get('State', {}).get('Name', 'unknown')
         web_state = 'unavailable'
         if state == 'running' and inspect_service:
             try:
@@ -100,7 +111,7 @@ def ec2_status(target='', inspect_service=True):
                 web_state = f'Status unavailable ({error})'
         target_states = [f"{item['Target']['Port']}: {item['TargetHealth']['State']}"
                          for item in health if item['Target']['Id'] == instance_id]
-        rows.append({'Host': alias, 'Instance': instance_id, 'EC2': state,
+        rows.append({'Host': alias, 'Name': instance_name(item), 'Instance': instance_id, 'EC2': state,
                      'Service': service, 'Service state': web_state,
                      'ALB': ', '.join(target_states) or 'unregistered'})
     return rows
